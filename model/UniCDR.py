@@ -31,7 +31,7 @@ class BehaviorAggregator(nn.Module):
         else:
             print("a wrong aggregater!!")
             exit(0)
-        return self.lambda_a * id_emb + (1 - self.lambda_a) * out
+        return self.lambda_a * id_emb + (1 - self.lambda_a) * out       # 6번 수식
 
     def user_attention_pooling(self, id_emb, sequence_emb):
         key = self.W_att(sequence_emb) # b x seq_len x attention_dim
@@ -67,6 +67,7 @@ class UniCDR(nn.Module):
     def __init__(self, opt):
         super(UniCDR, self).__init__()
         self.opt=opt
+        print(opt)
 
         self.specific_user_emb_list = []
         self.specific_item_emb_list = []
@@ -80,11 +81,11 @@ class UniCDR(nn.Module):
             self.share_user_emb_list = []
 
         for i in range(self.opt["num_domains"]):
-            self.agg_list.append(BehaviorAggregator(opt))
-            self.dis_list.append(nn.Bilinear(opt["latent_dim"], opt["latent_dim"], 1))
+            self.agg_list.append(BehaviorAggregator(opt))   # 각 도메인마다 aggregator 생성
+            self.dis_list.append(nn.Bilinear(opt["latent_dim"], opt["latent_dim"], 1))  # 각 도메인마다 discriminator 생성
 
-            self.specific_user_emb_list.append(nn.Embedding(opt["user_max"][i], opt["latent_dim"]))
-            self.specific_item_emb_list.append(nn.Embedding(opt["item_max"][i] + 1, opt["latent_dim"], padding_idx=0))  # padding
+            self.specific_user_emb_list.append(nn.Embedding(opt["user_max"][i], opt["latent_dim"]))  # 도메인별 specific user embedding 생성
+            self.specific_item_emb_list.append(nn.Embedding(opt["item_max"][i] + 1, opt["latent_dim"], padding_idx=0))  # 도메인별 specific item embedding 생성
 
             if "item" in opt["task"]:
                 self.share_user_emb_list.append(nn.Embedding(opt["user_max"][i], opt["latent_dim"]))
@@ -164,11 +165,14 @@ class UniCDR(nn.Module):
             self.con_item_emb_list[-1] = self.my_index_select_embedding(self.share_item_embedding, self.item_index_list[-1])
 
     def forward_user(self, domain_id, user, context_item, context_score, global_item, global_score):
+
+        #### 1. specific user embedding 만들기
         user_emb = self.specific_user_emb_list[domain_id](user)
         context_item_emb = self.my_index_select(self.con_item_emb_list[domain_id], context_item)
         specific_user = self.agg_list[domain_id](user_emb, context_item_emb, context_score)
         specific_user = F.dropout(specific_user, self.dropout, training=self.training)
 
+        #### 2. shared user embedding 만들기
         if self.opt["task"] == "dual-user-inter":
             shared_user_emb = self.share_user_embedding(self.share_user_index)
             local_user_emb_A = self.share_user_embedding_A(self.user_index_list[0])
@@ -188,6 +192,8 @@ class UniCDR(nn.Module):
         else:
             global_user_emb = self.share_user_embedding(user)
 
+
+        #### 3. global item embedding 만들기
         global_item_emb = None
         if self.opt["task"] == "multi-item-intra":
             global_item_emb = self.my_index_select(self.con_item_emb_list[-1], context_item)
@@ -199,12 +205,14 @@ class UniCDR(nn.Module):
                 else:
                     global_item_emb = torch.cat((global_item_emb, res), dim = -2)
 
+        #### 4. shared user represetnation 계산
         if self.opt["task"] == "multi-item-intra":
             share_user = self.agg_list[-1](global_user_emb, global_item_emb, context_score)
         else:
             share_user = self.agg_list[-1](global_user_emb, global_item_emb, global_score)
         share_user = F.dropout(share_user, self.dropout, training=self.training)
 
+        #### 5. contrastive loss 계산
         if self.training and (self.warmup == 0):
             random_label = (torch.arange(0, share_user.size(0), 1).cuda(share_user.device) + torch.randint(1, share_user.size(0), (1,)).item()) % share_user.size(0)
 

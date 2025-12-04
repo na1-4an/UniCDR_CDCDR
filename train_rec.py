@@ -3,17 +3,15 @@ import numpy as np
 import torch
 from torch.autograd import Variable
 from utils.GraphMaker import GraphMaker
-from model.trainer import CrossTrainer
+from model.trainer import CrossTrainer, CrossDomainTrainer
 from utils.data import *
 import os
 import json
-import resource
 import sys
 import pickle
 import pdb
 import time
 import copy
-
 sys.path.insert(1, 'src')
 
 def create_arg_parser():
@@ -29,14 +27,14 @@ def create_arg_parser():
     parser.add_argument('--mask_rate', type=float, default=0.1, help='mask rate of interactions')
     parser.add_argument('--num_epoch', type=int, default=100, help='number of epoches')
     parser.add_argument('--aggregator', type=str, default='mean', help='switching the user-item aggregation')
-    parser.add_argument('--batch_size', type=int, default=1024, help='batch size')
+    parser.add_argument('--batch_size', type=int, default=2048, help='batch size')
     parser.add_argument('--optim', choices=['sgd', 'adagrad', 'adam', 'adamax'], default='adam',
                         help='Optimizer: sgd, adagrad, adam or adamax.')
     parser.add_argument('--lr', type=float, default=0.001, help='learning rate')
     parser.add_argument('--l2_reg', type=float, default=1e-7, help='the L2 weight')
     parser.add_argument('--lr_decay', type=float, default=0.98, help='decay learning rate')
-    parser.add_argument('--weight_decay', type=float, default=1e-5, help='decay learning rate')
-    parser.add_argument('--latent_dim', type=int, default=128, help='latent dimensions')
+    parser.add_argument('--weight_decay', type=float, default=1e-6, help='decay learning rate')
+    parser.add_argument('--latent_dim', type=int, default=64, help='latent dimensions')
     parser.add_argument('--num_negative', type=int, default=10, help='num of negative samples during training')
     parser.add_argument('--maxlen', type=int, default=10, help='num of item sequence')
     parser.add_argument('--dropout', type=float, default=0.3, help='random drop out rate')
@@ -51,6 +49,18 @@ def create_arg_parser():
     parser.add_argument('--seed', type=int, default=42, help='manual seed init')
     parser.add_argument('--decay_epoch', type=int, default=10, help='Decay learning rate after this epoch.')
 
+    # CDCDR
+    parser.add_argument('--aggregator_cd', type=str, default='self_attention', help='switching the item aggregation')
+    parser.add_argument('--gamma', type=float, default=0.5, help='the parameter of contrastive learning')
+    parser.add_argument('--n_layers', type=int, default=1, help='the number of layers in CDCDR')
+    parser.add_argument('--mean_pooling', default=0, action='store_true', help='use mean pooling in CDCDR')
+    parser.add_argument('--n_heads', type=int, default=1, help='the number of heads in CDCDR')
+    parser.add_argument('--layer_norm', default=0, action='store_true', help='use layer norm in CDCDR')
+    parser.add_argument('--timestep', type=int, default=100, help='the number of diffusion steps in CDCDR')
+    parser.add_argument('--beta_sche', type=str, default='linear', help='the schedule of beta sequence in CDCDR')
+    parser.add_argument('--diffuser_type', type=str, default='mlp1', help='the type of diffuser in CDCDR')
+    parser.add_argument('--uncon_p', type=float, default=0.1, help='the unconditioned probability in CDCDR')
+    parser.add_argument('--uncon_w', type=float, default=2.0, help='the unconditioned weight in CDCDR')
     return parser
 
 
@@ -110,6 +120,7 @@ def main():
     all_domain_list = []
     all_domain_set = []
     all_inter = 0
+    print(domain_list)
     for idx, cur_domain in enumerate(domain_list):
         cur_src_data_dir = os.path.join("../datasets/"+str(opt["task"]) + "/dataset/", cur_domain + "/train.txt")
         print(f'Loading {cur_domain}: {cur_src_data_dir}')
@@ -148,10 +159,11 @@ def main():
         print(f'Loading {cur_domain}: {cur_src_data_dir}')
 
         if opt["aggregator"] == "item_similarity":
-            ease_dense = total_graphs.ease[idx].to_dense()
+            ease_dense = total_graphs.ease[idx].to_dense()  # item x item 모든 값을 채운 2d 텐서 (0포함)
 
-        all_domain_list.append({})
-        all_domain_set.append({})
+        all_domain_list.append({}) # [{0: [[23762, 1], [6855, 1], 
+        all_domain_set.append({}) # [{0: {1, 29701, 10118, 29197, 19726, 530, 16020, 31135, 22181, 80
+
         with codecs.open(cur_src_data_dir, "r", encoding="utf-8") as infile:
             for line in infile:
                 all_inter += 1
@@ -205,8 +217,10 @@ def main():
     ############
     ## Model
     ############
-    mymodel = CrossTrainer(opt)
-
+    if opt["model"] == "UniCDR":
+        mymodel = CrossTrainer(opt)
+    elif opt["model"] == "CDCDR":
+        mymodel = CrossDomainTrainer(opt)
 
     ############
     ## Train
@@ -228,17 +242,17 @@ def main():
 
         loss_list = []
         for i in range(opt["num_domains"]):
-            loss_list.append([0])
+            loss_list.append([0])   # 도메인마다 로스 따로 추적
 
         for iteration in range(iteration_num):
-            if epoch == 0:
+            if epoch == 0:  # 에포크0에서는 학습 안함.    
                 continue
-            if iteration % 10 is 0:
+            if iteration % 10 == 0:
                 print(".", end="")
 
-            mymodel.model.train()
-            mymodel.optimizer.zero_grad()
-            mymodel.model.item_embedding_select()
+            mymodel.model.train()   # 훈련 모드
+            mymodel.optimizer.zero_grad()   # 이전 iter의 gradient 초기화
+            mymodel.model.item_embedding_select()   # 현재 도메인에 필요한 item embedding만 select하는 과정
             mymodel_loss = 0
 
             for idx in range(opt["num_domains"]):  # get one batch from each dataloader
@@ -273,6 +287,7 @@ def main():
             print(idx, "loss is: ", sum(loss_list[idx])/len(loss_list[idx]))
 
         print('Make prediction:')
+
         # validation data prediction
         valid_start = time.time()
 
@@ -326,3 +341,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

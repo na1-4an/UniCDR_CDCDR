@@ -1,7 +1,6 @@
 import os
 import torch
 import random
-import resource
 # import pandas as pd
 from copy import deepcopy
 from torch.utils.data import DataLoader, Dataset
@@ -112,7 +111,7 @@ class DomainTask(Dataset):
         return len(self.user)
 
     def __getitem__(self, index):
-        if self.test_mode is 1:
+        if self.test_mode == 1:
             if self.opt["task"] == "multi-user-intra":
                 test_max_len = 100
             else:
@@ -211,7 +210,8 @@ class DomainTask(Dataset):
         neg_res = []
         for i in range(self.number_neg):
             while True:
-                r = random.sample(self.item_set, 1)[0]
+                # r = random.sample(self.item_set, 1)[0]
+                r = random.sample(list(self.item_set), 1)[0]
                 if r not in self.positive_set[u]:
                     neg_res.append(r)
                     break
@@ -365,11 +365,20 @@ class TaskGenerator(object):
                         for i in range(negative_number):
                             while True:
                                 rand = random.choice(item_list)
-                                if user_id in self.all_domain_set[self.idx].keys():
-                                    if rand in self.all_domain_set[self.idx][user_id]:
-                                        continue
-                                    if rand in ret:
-                                        continue
+                                # if user_id in self.all_domain_set[self.idx].keys():
+                                #     if rand in self.all_domain_set[self.idx][user_id]:
+                                #         continue
+                                #     if rand in ret:
+                                #         continue
+
+                                # 수정된 로직: rand가 ret에 이미 있는지 먼저 확인합니다.
+                                if rand in ret:
+                                    continue
+                                    
+                                # 수정된 로직: rand가 훈련 세트의 긍정 상호작용이 아닌지 확인합니다.
+                                if user_id in self.all_domain_set[self.idx].keys() and rand in self.all_domain_set[self.idx][user_id]:
+                                    continue
+
                                 ret.append(rand)
                                 break
                     users.append(user_id)
